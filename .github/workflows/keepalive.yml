@@ -1,16 +1,66 @@
 name: Supabase Keep Alive
 
+# Supabase ucretsiz projeyi 1 hafta hareketsizlikten duraklatiyor.
+# GitHub da 60 gun commit gelmeyen repoda zamanlanmis isi kapatiyor
+# (Eylul 2026'da tam bunu yapti: keepalive durdu, proje duraklatildi).
+# Bu yuzden is sadece ping atmiyor, haftada bir repoya kucuk bir dosya
+# da yaziyor; boylece repo "hareketli" kaliyor ve zincir kendini donduruyor.
+
 on:
   schedule:
     - cron: '0 9 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase
+      - uses: actions/checkout@v4
+
+      - name: Supabase'i yokla
+        id: ping
+        env:
+          ANON: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRycmt0dWVsa3h1dWx5cmhsZXdlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQyODE3OTksImV4cCI6MjA4OTg1Nzc5OX0.akF-t15r8APvxAIZZthDcLV_xIjyK7Tl9Ze1DzB2tD4
         run: |
-          curl -s -o /dev/null -w "HTTP %{http_code}\n" \
+          kod=$(curl -s -m 30 -o /tmp/yanit.txt -w "%{http_code}" \
             "https://trrktuelkxuulyrhlewe.supabase.co/rest/v1/stok?select=id&limit=1" \
-            -H "apikey: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRycmt0dWVsa3h1dWx5cmhsZXdlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQyODE3OTksImV4cCI6MjA4OTg1Nzc5OX0.akF-t15r8APvxAIZZthDcLV_xIjyK7Tl9Ze1DzB2tD4"
+            -H "apikey: $ANON" || true)
+          echo "kod=$kod" >> "$GITHUB_OUTPUT"
+          echo "HTTP $kod"
+          if [ "$kod" = "200" ]; then
+            echo "✅ Supabase ayakta (HTTP 200)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "❌ Supabase cevap vermedi (HTTP $kod)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Proje duraklatilmis olabilir: supabase.com/dashboard -> Restore" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # GitHub'in 60 gunluk hareketsizlik sayacini sifirlar.
+      # Dosyaya yil-hafta yaziyoruz, yani commit haftada bir atiliyor.
+      - name: Repoyu hareketli tut
+        run: |
+          hafta=$(date -u +%G-W%V)
+          mkdir -p .github
+          if [ -f .github/keepalive-hafta.txt ] && [ "$(cat .github/keepalive-hafta.txt)" = "$hafta" ]; then
+            echo "Bu hafta zaten commit atilmis, atlandi."
+            exit 0
+          fi
+          echo "$hafta" > .github/keepalive-hafta.txt
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/keepalive-hafta.txt
+          git commit -m "keepalive: $hafta" || exit 0
+          git push
+
+      - name: Ping basarisizsa uyari ver
+        if: steps.ping.outputs.kod != '200'
+        run: |
+          echo "Supabase HTTP ${{ steps.ping.outputs.kod }} dondu."
+          echo "Proje duraklatilmis olabilir. supabase.com/dashboard -> Restore"
+          exit 1
